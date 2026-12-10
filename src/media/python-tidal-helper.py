@@ -128,7 +128,7 @@ def parse_mpd(xml_text):
             d = int(s.get("d"))
             r = int(s.get("r", "0"))
             if r < 0:  # repeat until the end of the presentation
-                done = sum(durations) * timescale
+                done = sum(durations)
                 r = max(0, int(round((total * timescale - done) / d)) - 1)
             durations.extend([d] * (r + 1))
         durations = [d / timescale for d in durations]

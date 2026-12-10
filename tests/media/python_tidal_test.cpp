@@ -43,6 +43,18 @@ MPD = """<?xml version='1.0'?>
  </AdaptationSet></Period>
 </MPD>"""
 
+MPD_REPEAT = """<?xml version='1.0'?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" mediaPresentationDuration="PT20S" type="static">
+ <Period><AdaptationSet contentType="audio" mimeType="audio/mp4">
+  <Representation id="FLAC,96000,24" codecs="flac" bandwidth="3000000" audioSamplingRate="96000">
+   <SegmentTemplate timescale="96000" initialization="https://cdn/t/0.mp4?tok=a&amp;x=1"
+                    media="https://cdn/t/$Number$.mp4?tok=a&amp;x=1" startNumber="1">
+    <SegmentTimeline><S d="384000"/><S d="384000" r="-1"/></SegmentTimeline>
+   </SegmentTemplate>
+  </Representation>
+ </AdaptationSet></Period>
+</MPD>"""
+
 class ObjectNotFound(Exception):
     pass
 
@@ -64,6 +76,8 @@ class Track:
         if self.id == "2":
             bts = {"mimeType": "audio/flac", "codecs": "flac", "encryptionType": "NONE", "urls": ["https://cdn/f.flac"]}
             return Stream("application/vnd.tidal.bts", json.dumps(bts))
+        if self.id == "3":
+            return Stream("application/dash+xml", MPD_REPEAT)
         return Stream("application/dash+xml", MPD.replace("CODEC", "mp4a.40.2" if self.id == "7" else "flac"))
 
 class Session:
@@ -243,6 +257,15 @@ TEST_CASE("python-tidal: the embedded helper against a fake tidalapi") {
         CHECK(item.segments[2].durationSeconds == 0.5);
         CHECK(item.durationSeconds == 8.5);
         CHECK(item.audioCodec == audio_codec::kFlac);
+    }
+    SECTION("DASH: SegmentTimeline r=-1 after an earlier S entry fills the full duration") {
+        auto [item, resp] = fake.resolve("3");
+        REQUIRE(resp.status == 200);
+        REQUIRE(item.segments.size() == 5);
+        CHECK(item.segments[0].url == "https://cdn/t/1.mp4?tok=a&x=1");
+        CHECK(item.segments[4].url == "https://cdn/t/5.mp4?tok=a&x=1");
+        CHECK(item.segments[4].durationSeconds == 4.0);
+        CHECK(item.durationSeconds == 20.0);
     }
     SECTION("BTS: a single file") {
         auto [item, resp] = fake.resolve("2");
