@@ -129,8 +129,22 @@ void FLACDecoder::writeFrame(const FLAC__int32* const buffer[], unsigned samples
 
 // --- IAudioDecoder ------------------------------------------------------------------
 
+std::uint64_t FLACDecoder::frameSizeBound() const {
+    if (maxFramesize_ != 0)
+        return maxFramesize_;
+    if (maxBlocksize_ == 0 || streamChannels_ == 0 || sourceBits_ == 0)
+        return 65536;
+    // RFC 9639 §8.2 allows max_framesize == 0 ("unknown") in non-seekable or
+    // fragmented streams. Derive a worst-case frame size from STREAMINFO:
+    // verbatim payload (bits_per_sample + 1 for stereo side-channel decorrelation)
+    // plus frame header, subframe headers, and CRC-16 headroom.
+    const std::uint64_t payloadBits =
+        static_cast<std::uint64_t>(maxBlocksize_) * streamChannels_ * (sourceBits_ + 1);
+    return (payloadBits + 7) / 8 + 256;
+}
+
 bool FLACDecoder::readableStream() const {
-    return input_.complete() || (maxFramesize_ != 0 && input_.availableBytes() > maxFramesize_);
+    return input_.complete() || input_.availableBytes() > frameSizeBound();
 }
 
 // parseMetadata: 1 parsed, 2 corrupt, 4 needs more data.

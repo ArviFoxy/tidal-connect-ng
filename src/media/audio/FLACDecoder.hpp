@@ -37,8 +37,10 @@ private:
     void metadata_callback(const ::FLAC__StreamMetadata* metadata) override;
     void error_callback(::FLAC__StreamDecoderErrorStatus status) override;
 
-    // Enough input for one more frame: whole file present, or more than max_framesize.
+    // Enough input for one more frame: whole file present, or more than max_framesize
+    // (falling back to a STREAMINFO-derived upper bound when max_framesize is 0).
     bool readableStream() const;
+    std::uint64_t frameSizeBound() const;
     void writeFrame(const FLAC__int32* const buffer[], unsigned samples, unsigned channels, unsigned bits);
 
     IInputStream& input_;

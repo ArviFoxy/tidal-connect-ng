@@ -20,10 +20,12 @@ namespace {
 
 class MemoryEncoder : public FLAC::Encoder::Stream {
 public:
+    explicit MemoryEncoder(bool seekable = true) : seekable_(seekable) {}
     std::vector<char> data;
 
 protected:
-    // Seekable, so the encoder rewrites STREAMINFO (total samples, min/max frame size).
+    // Seekable by default so the encoder rewrites STREAMINFO (total samples, min/max frame size).
+    // With seekable=false, STREAMINFO keeps max_framesize=0 (RFC 9639 §8.2 "unknown").
     ::FLAC__StreamEncoderWriteStatus write_callback(const FLAC__byte buffer[], size_t bytes, uint32_t, uint32_t) override {
         if (pos + bytes > data.size())
             data.resize(pos + bytes);
@@ -32,20 +34,25 @@ protected:
         return FLAC__STREAM_ENCODER_WRITE_STATUS_OK;
     }
     ::FLAC__StreamEncoderSeekStatus seek_callback(FLAC__uint64 offset) override {
+        if (!seekable_)
+            return FLAC__STREAM_ENCODER_SEEK_STATUS_UNSUPPORTED;
         pos = static_cast<std::size_t>(offset);
         return FLAC__STREAM_ENCODER_SEEK_STATUS_OK;
     }
     ::FLAC__StreamEncoderTellStatus tell_callback(FLAC__uint64* offset) override {
+        if (!seekable_)
+            return FLAC__STREAM_ENCODER_TELL_STATUS_UNSUPPORTED;
         *offset = pos;
         return FLAC__STREAM_ENCODER_TELL_STATUS_OK;
     }
+    bool seekable_ = true;
     std::size_t pos = 0;
 };
 
 // Encodes `frames` frames of a deterministic signal; returns the file and the samples.
 std::vector<char> encode(unsigned channels, unsigned bits, unsigned rate, unsigned frames,
-                         std::vector<std::int32_t>& samples) {
-    MemoryEncoder enc;
+                         std::vector<std::int32_t>& samples, bool seekable = true) {
+    MemoryEncoder enc(seekable);
     enc.set_channels(channels);
     enc.set_bits_per_sample(bits);
     enc.set_sample_rate(rate);
@@ -186,6 +193,49 @@ TEST_CASE("FLAC: decoding stops with Underrun until more data arrives, then resu
         total += drain(fx.output, 4).size() / 4;
     }
     CHECK(total == 44100u * 3);
+}
+
+TEST_CASE("FLAC: partial stream with unknown max_framesize (0) decodes before EOF") {
+    std::vector<std::int32_t> samples;
+    const unsigned frames = 44100 * 3;
+    const auto file = encode(2, 16, 44100, frames, samples, /*seekable=*/false);
+    // "fLaC"(4) + block header(4) + min/max blocksize(4) + min_framesize(3) + max_framesize(3)
+    REQUIRE(file.size() > 18);
+    REQUIRE((file[15] | file[16] | file[17]) == 0);
+
+    Fixture fx(file, file.size() / 2);
+    REQUIRE_FALSE(fx.stream.complete());
+    FLACDecoder decoder(fx.stream, fx.output);
+    REQUIRE(decoder.parseMetadata() == DecoderStatus::Success);
+    fx.output.setPlaybackMetadata(decoder.metadata());
+
+    std::vector<std::uint8_t> pcm;
+    DecoderStatus st = DecoderStatus::Success;
+    for (int i = 0; i < 100 && st != DecoderStatus::Underrun; ++i) {
+        st = decoder.decode(8820);
+        REQUIRE_FALSE(isError(st));
+        auto chunk = drain(fx.output, 4);
+        pcm.insert(pcm.end(), chunk.begin(), chunk.end());
+    }
+    CHECK(st == DecoderStatus::Underrun);
+    CHECK(pcm.size() > 0);
+    CHECK(pcm.size() < static_cast<std::size_t>(frames) * 4);
+
+    fx.stream.append(fx.rest);
+    for (int i = 0; i < 1000 && !decoder.ended(); ++i) {
+        st = decoder.decode(8820);
+        REQUIRE_FALSE(isError(st));
+        auto chunk = drain(fx.output, 4);
+        pcm.insert(pcm.end(), chunk.begin(), chunk.end());
+        if (st == DecoderStatus::Complete)
+            break;
+    }
+    CHECK(decoder.ended());
+    REQUIRE(pcm.size() == static_cast<std::size_t>(frames) * 4);
+    for (std::size_t i = 0; i < samples.size(); ++i) {
+        const auto v = static_cast<std::int16_t>(pcm[i * 2] | (pcm[i * 2 + 1] << 8));
+        REQUIRE(v == samples[i]);
+    }
 }
 
 TEST_CASE("FLAC: seek to an absolute frame") {
