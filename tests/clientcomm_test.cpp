@@ -96,8 +96,13 @@ TEST_CASE("new sockets are blocked except for session commands") {
     CHECK(start["socketId"].get<std::uint32_t>() != 0);
     CHECK_FALSE(f.playback->received(core::msg::PlaybackPlay));
 
-    // Session unblocks the socket, then play goes through.
+    // Session unblocks the socket, then play goes through. Wait for a follow-up packet from
+    // clientcomm's queue so procBlockPacket has definitely run before the phone sends play.
     f.clientcomm->postMessage(core::msg::ClientcommBlockPacket, {{"socketId", start["socketId"]}, {"enable", false}});
+    f.clientcomm->postMessage(core::msg::SendPacket,
+                              {{"socketId", start["socketId"]},
+                               {"packet", {{"command", "notifySessionStarted"}, {"joined", false}}}});
+    REQUIRE(Json::parse(phone.receive())["command"] == "notifySessionStarted");
     phone.send(R"({"command":"play","requestId":2})");
     Json play;
     REQUIRE(f.playback->waitFor(core::msg::PlaybackPlay, &play));
