@@ -30,6 +30,10 @@ int PlaybackEngineTidal::disconnect() {
         cancelPending();
     }
     pool_->stop();  // outside the engine mutex (onCompleted takes it)
+    {
+        std::lock_guard lock(mutex_);
+        switchedToken_.clear();
+    }
     return PlaybackEngineGeneric::disconnect();
 }
 

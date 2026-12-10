@@ -322,6 +322,8 @@ void PlaybackController::procReset() {
 
 void PlaybackController::procSetServerInfo(const Json& j) {
     serverInfo_ = media::ServerInfo::fromJson(j);
+    if (activeEngine_)
+        activeEngine_->clearToken();
 }
 
 bool PlaybackController::hasPlayable(const Json& mediaInfo) const {

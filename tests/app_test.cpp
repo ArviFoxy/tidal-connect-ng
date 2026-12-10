@@ -10,11 +10,18 @@
 #include <nlohmann/json.hpp>
 
 #include "TidalConnect.hpp"
+#include "core/MessageCore.hpp"
+#include "core/MessageIds.hpp"
+#include "core/PlaybackController.hpp"
+#include "media/FakePlayer.hpp"
+#include "media/PlaybackEngineTidal.hpp"
 #include "media/PythonTidalFetchTask.hpp"
 #include "media/TidalUrlFetchTask.hpp"
+#include "test_util/MiniHttpServer.hpp"
 #include "test_util/Unique.hpp"
 #include "test_util/TestCert.hpp"
 #include "test_util/WsClient.hpp"
+#include "util/HttpClient.hpp"
 
 using namespace std::chrono_literals;
 using Json = nlohmann::json;
@@ -139,4 +146,94 @@ TEST_CASE("python-tidal: the fetch task factory follows the config") {
     CHECK_THROWS_WITH(TidalConnect::makeFetchTaskFactory(badBin), Catch::Matchers::ContainsSubstring("--python-bin"));
     std::error_code ec;
     fs::remove_all(dir, ec);
+}
+
+TEST_CASE("PlaybackController: updating contentServerInfo clears the cached switched token") {
+    tcng::util::HttpClient::globalInit("");
+    tcng::test::MiniHttpServer server;
+    std::mutex authMutex;
+    std::vector<std::string> streamAuthHeaders;
+    // {"mimeType":"audio/flac","codecs":"flac","encryptionType":"NONE","urls":["https://cdn.example/t.flac"]}
+    const std::string b64Manifest =
+        "eyJtaW1lVHlwZSI6ImF1ZGlvL2ZsYWMiLCJjb2RlY3MiOiJmbGFjIiwiZW5jcnlwdGlvblR5cGUiOiJOT05FIiwidXJscyI6WyJodHRwczovL2Nkbi5leGFtcGxlL3QuZmxhYyJdfQ==";
+    const std::string playbackInfo = Json{{"trackId", 1},
+                                          {"audioMode", "STEREO"},
+                                          {"audioQuality", "LOSSLESS"},
+                                          {"manifestMimeType", "application/vnd.tidal.bts"},
+                                          {"manifest", b64Manifest}}
+                                         .dump();
+    server.setHandler([&](const tcng::test::MiniHttpServer::Request& req) -> std::pair<std::string, std::string> {
+        if (req.path == "/oauth2/token") {
+            const auto pos = req.body.find("access_token=");
+            const auto end = req.body.find('&', pos);
+            const std::string tok = pos == std::string::npos
+                                        ? ""
+                                        : req.body.substr(pos + 13, end == std::string::npos ? std::string::npos : end - pos - 13);
+            return {"200 OK", Json{{"access_token", "SW-" + tok}}.dump()};
+        }
+        if (req.path.rfind("/v1/tracks/", 0) == 0) {
+            std::lock_guard l(authMutex);
+            auto it = req.headers.find("authorization");
+            streamAuthHeaders.push_back(it != req.headers.end() ? it->second : "");
+            return {"200 OK", playbackInfo};
+        }
+        return {"404 Not Found", ""};
+    });
+
+    class SinkService : public tcng::core::Service {
+    public:
+        explicit SinkService(std::string name) : Service(std::move(name)) {}
+    protected:
+        void handleMessage(std::uint32_t, const Json&) override {}
+    };
+
+    auto manager = std::make_shared<tcng::core::ServiceManager>();
+    auto player = std::make_shared<tcng::test::FakePlayer>();
+    auto playback = std::make_shared<tcng::core::PlaybackController>(player);
+    playback->registerPlaybackEngine("tidal", std::make_shared<tcng::media::PlaybackEngineTidal>("CID"));
+    manager->registerService(std::make_shared<SinkService>(tcng::core::service::clientcomm));
+    manager->registerService(std::make_shared<SinkService>(tcng::core::service::queue));
+    manager->registerService(std::make_shared<SinkService>(tcng::core::service::speaker));
+    manager->registerService(playback);
+    manager->startAll();
+
+    auto contentServerInfo = [&](const std::string& token) {
+        return Json{{"serverUrl", server.url("/v1")},
+                    {"authInfo", {{"headerAuth", "Bearer " + token},
+                                  {"oauthServerInfo", {{"serverUrl", server.url("/oauth2/token")}}}}}};
+    };
+    auto waitPreparedCount = [&](std::size_t n) {
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        while (std::chrono::steady_clock::now() < deadline) {
+            {
+                std::lock_guard l(player->m);
+                if (player->prepared.size() >= n)
+                    return true;
+            }
+            std::this_thread::sleep_for(10ms);
+        }
+        return false;
+    };
+
+    playback->postMessage(tcng::core::msg::NotifySessionState,
+                          {{"state", 2}, {"appInfo", {{"appId", "tidal"}, {"appName", "TIDAL"}}}});
+    playback->postMessage(tcng::core::msg::PlaybackSetServerInfo, contentServerInfo("TOKEN_V1"));
+    playback->postMessage(tcng::core::msg::PlaybackSetMedia,
+                          {{"mediaSeqNo", 1}, {"position", 0},
+                           {"mediaInfo", {{"mediaId", "101"}, {"mediaType", 0}, {"metadata", {{"duration", 1000}}}}}});
+    REQUIRE(waitPreparedCount(1));
+
+    // App pushes a refreshed token via updateServerInfo (or a new loadCloudQueue).
+    playback->postMessage(tcng::core::msg::PlaybackSetServerInfo, contentServerInfo("TOKEN_V2"));
+    playback->postMessage(tcng::core::msg::PlaybackSetMedia,
+                          {{"mediaSeqNo", 2}, {"position", 0},
+                           {"mediaInfo", {{"mediaId", "102"}, {"mediaType", 0}, {"metadata", {{"duration", 1000}}}}}});
+    REQUIRE(waitPreparedCount(2));
+
+    manager->finishAll();
+
+    std::lock_guard l(authMutex);
+    REQUIRE(streamAuthHeaders.size() == 2);
+    CHECK(streamAuthHeaders[0] == "Bearer SW-TOKEN_V1");
+    CHECK(streamAuthHeaders[1] == "Bearer SW-TOKEN_V2");
 }
