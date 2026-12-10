@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <filesystem>
 #include <vector>
 
 #include <curl/curl.h>
@@ -62,8 +63,7 @@ std::size_t onReceiveBody(char* data, std::size_t size, std::size_t nmemb, void*
 void HttpClient::globalInit(const std::string& caPath) {
     curl_global_init(CURL_GLOBAL_ALL);
     std::lock_guard lock(g_caMutex);
-    if (!caPath.empty())
-        g_caPath = caPath;
+    g_caPath = caPath;
     log::get()->info("certification path: {}", g_caPath.empty() ? "<system default>" : g_caPath);
 }
 
@@ -82,6 +82,28 @@ void HttpClient::globalCloseAllKeepalive() {
 std::string HttpClient::caPath() {
     std::lock_guard lock(g_caMutex);
     return g_caPath;
+}
+
+void HttpClient::configureTls(void* curlHandle) {
+    auto* curl = static_cast<CURL*>(curlHandle);
+    const std::string ca = caPath();
+    if (!ca.empty()) {
+        std::error_code ec;
+        if (std::filesystem::is_directory(ca, ec)) {
+            curl_easy_setopt(curl, CURLOPT_CAINFO, nullptr);
+            curl_easy_setopt(curl, CURLOPT_CAPATH, ca.c_str());
+        } else {
+            curl_easy_setopt(curl, CURLOPT_CAINFO, ca.c_str());
+            curl_easy_setopt(curl, CURLOPT_CAPATH, nullptr);
+        }
+    }
+#ifdef _WIN32
+    else {
+        curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS, static_cast<long>(CURLSSLOPT_NATIVE_CA));
+    }
+#endif
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
 }
 
 HttpClient::HttpClient(bool keepAlive) : keepAlive_(keepAlive) {}
@@ -161,15 +183,7 @@ void HttpClient::configure(Session& session) {
     curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
     curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, &onProgressNotify);
     curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &session);
-    const std::string ca = caPath();
-    if (!ca.empty())
-        curl_easy_setopt(curl, CURLOPT_CAPATH, ca.c_str());  // copied by libcurl
-#ifdef _WIN32
-    else
-        curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS, static_cast<long>(CURLSSLOPT_NATIVE_CA));
-#endif
-    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
-    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+    configureTls(curl);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, static_cast<long>(timeout_));
     if (!userAgent_.empty())
         curl_easy_setopt(curl, CURLOPT_USERAGENT, userAgent_.c_str());

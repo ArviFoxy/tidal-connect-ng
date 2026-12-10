@@ -99,15 +99,7 @@ void Operation::send(const std::string& url, const std::map<std::string, std::st
     curl_easy_setopt(curl, CURLOPT_USERAGENT, USER_AGENT);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     // Same TLS policy as HttpClient (always verify; --web-ca-path if given).
-    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
-    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
-    const std::string ca = util::HttpClient::caPath();
-    if (!ca.empty())
-        curl_easy_setopt(curl, CURLOPT_CAPATH, ca.c_str());
-#ifdef _WIN32
-    else
-        curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS, static_cast<long>(CURLSSLOPT_NATIVE_CA));
-#endif
+    util::HttpClient::configureTls(curl);
 
     const CURLcode rc = curl_easy_perform(curl);
     Status result = Status::Ok;

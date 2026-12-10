@@ -16,14 +16,16 @@ namespace tcng::util {
 
 class HttpClient {
 public:
-    // curl_global_init(CURL_GLOBAL_ALL); caPath (--web-ca-path) becomes CURLOPT_CAPATH
-    // for every request when non-empty. Call once before any request.
+    // curl_global_init(CURL_GLOBAL_ALL); caPath (--web-ca-path) becomes CURLOPT_CAINFO for
+    // a PEM bundle file or CURLOPT_CAPATH for a certificate directory when non-empty.
     static void globalInit(const std::string& caPath);
     static void globalDeinit();
     // Destroys all pooled keep-alive handles.
     static void globalCloseAllKeepalive();
     // The CA path given to globalInit ("" = curl default store).
     static std::string caPath();
+    // Applies peer/host verification and the configured CA bundle or directory to a CURL*.
+    static void configureTls(void* curlHandle);
 
     explicit HttpClient(bool keepAlive);
     ~HttpClient();
