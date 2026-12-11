@@ -28,7 +28,7 @@ const char* stateName(SessionState s) {
 }
 
 std::uint32_t socketIdOf(const Json& j) {
-    return static_cast<std::uint32_t>(jv::number(j, "socketId"));
+    return jv::uint32(j, "socketId");
 }
 
 }  // namespace
@@ -252,6 +252,7 @@ void SessionManager::sessionSwitch(const std::string& appId, const std::string& 
     session_->bindSocket(sock);
     notifyStarted(sock, false);
     setState(SessionState::Casting, appId, appName);
+    multiRequestStatusNotification({service::speaker}, sock);
 }
 
 void SessionManager::sessionLeave(std::uint32_t sock) {

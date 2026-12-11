@@ -136,7 +136,7 @@ void QueueManager::handleMessage(std::uint32_t id, const Json& j) {
 
 void QueueManager::saveLoadRequest(const Json& j) {
     loadRequest_ = j;
-    loadRequestSocketId_ = static_cast<std::uint32_t>(jv::number(j, "socketId"));
+    loadRequestSocketId_ = jv::uint32(j, "socketId");
 }
 
 void QueueManager::loadQueueWindow(const Json& j) {
@@ -325,7 +325,7 @@ void QueueManager::procSelectQueueItem(const Json& j) {
 }
 
 void QueueManager::procRefreshQueue(const Json& j) {
-    const auto socketId = static_cast<std::uint32_t>(jv::number(j, "socketId"));
+    const auto socketId = jv::uint32(j, "socketId");
     switch (state_) {
     case State::Idle:
         appNotifyRequestResult(j, kResultIllegalState);

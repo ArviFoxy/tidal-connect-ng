@@ -4,6 +4,7 @@
 // TCNG: the app's setVolume/setMute are also applied through an IVolumeControl (--volume);
 // the level is read back from it when the service starts and when a session starts casting.
 
+#include <cstdint>
 #include <memory>
 #include <string>
 
@@ -62,8 +63,8 @@ private:
     void applyVolume();      // TCNG: volume_ -> config_.volume
     void readVolume();       // TCNG: config_.volume -> volume_
     void controllerNotifyServiceStateChanged(int state);
-    void appNotifyDeviceStatusChanged(int socketId);
-    void appNotifyRequestResult(int socketId, int requestId, int resultCode);
+    void appNotifyDeviceStatusChanged(std::uint32_t socketId);
+    void appNotifyRequestResult(std::uint32_t socketId, int requestId, int resultCode);
     void mdnsSetModelInfo(const std::string& modelName, const std::string& friendlyName);
     void mdnsStartServer();
     void mdnsStopServer();

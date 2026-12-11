@@ -9,6 +9,7 @@
 #include "core/ClientCommunicator.hpp"
 #include "core/MessageIds.hpp"
 #include "net/Loop.hpp"
+#include "util/JsonUtil.hpp"
 #include "test_util/Unique.hpp"
 #include "test_util/TestCert.hpp"
 #include "test_util/WsClient.hpp"
@@ -141,4 +142,48 @@ TEST_CASE("a phone disconnecting is reported to the session") {
         REQUIRE(phone.waitConnected());
     }
     CHECK(f.session->waitFor(core::msg::SessionLostConnection));
+}
+
+TEST_CASE("jv::uint32 preserves full unsigned 32-bit range and rejects negatives") {
+    CHECK(jv::uint32(Json(0u)) == 0u);
+    CHECK(jv::uint32(Json(0x7FFFFFFFu)) == 0x7FFFFFFFu);
+    CHECK(jv::uint32(Json(0x80000000u)) == 0x80000000u);
+    CHECK(jv::uint32(Json(0xFFFFFFFFu)) == 0xFFFFFFFFu);
+    CHECK(jv::uint32(Json(3000000000.0)) == 3000000000u);
+    CHECK(jv::uint32(Json(-1)) == 0u);
+    CHECK(jv::uint32(Json(-1000000000)) == 0u);
+    CHECK(jv::uint32(Json(-5.0)) == 0u);
+    CHECK(jv::uint32(Json(std::uint64_t{1} << 32)) == 0u);
+    CHECK(jv::uint32(Json("123")) == 0u);
+    CHECK(jv::uint32(Json(nullptr)) == 0u);
+}
+
+TEST_CASE("multicast exception_socket excludes only the named socket") {
+    Fixture f;
+    test::WsClient phone1(kPort);
+    test::WsClient phone2(kPort);
+    REQUIRE(phone1.waitConnected());
+    REQUIRE(phone2.waitConnected());
+
+    phone1.send(R"({"command":"startSession","appId":"tidal","appName":"TIDAL","sessionCredential":"c1"})");
+    Json start1;
+    REQUIRE(f.session->waitFor(core::msg::SessionStart, &start1));
+    const auto sock1 = start1["socketId"];
+
+    phone2.send(R"({"command":"startSession","appId":"tidal","appName":"TIDAL","sessionCredential":"c2"})");
+    Json start2;
+    REQUIRE(f.session->waitFor(core::msg::SessionStart, &start2));
+    const auto sock2 = start2["socketId"];
+
+    f.clientcomm->postMessage(core::msg::ClientcommBlockPacket, {{"socketId", sock1}, {"enable", false}});
+    f.clientcomm->postMessage(core::msg::ClientcommBlockPacket, {{"socketId", sock2}, {"enable", false}});
+
+    // Multicast excluding sock1, then a unicast marker to sock1.
+    f.clientcomm->postMessage(core::msg::SendPacket,
+                              {{"exception_socket", sock1}, {"packet", {{"command", "notifyQueueChanged"}}}});
+    f.clientcomm->postMessage(core::msg::SendPacket,
+                              {{"socketId", sock1}, {"packet", {{"command", "notifyRequestResult"}, {"requestId", 1}}}});
+
+    CHECK(Json::parse(phone2.receive())["command"] == "notifyQueueChanged");
+    CHECK(Json::parse(phone1.receive())["command"] == "notifyRequestResult");
 }

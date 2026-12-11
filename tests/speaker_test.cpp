@@ -2,7 +2,9 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -27,13 +29,14 @@ class Recorder : public core::Service {
 public:
     explicit Recorder(std::string name) : Service(std::move(name)) {}
 
-    bool waitFor(std::uint32_t id, Json* out = nullptr) {
+    bool waitFor(std::uint32_t id, Json* out = nullptr, std::function<bool(const Json&)> pred = {}) {
         std::unique_lock l(m);
         return cv.wait_for(l, 2s, [&] {
-            for (auto& [mid, j] : got)
-                if (mid == id) {
+            for (auto it = got.begin(); it != got.end(); ++it)
+                if (it->first == id && (!pred || pred(it->second))) {
                     if (out)
-                        *out = j;
+                        *out = it->second;
+                    got.erase(it);
                     return true;
                 }
             return false;
@@ -218,4 +221,60 @@ TEST_CASE("volume control: an unreadable control (software) starts at the level 
     std::lock_guard l(fake->m);
     REQUIRE(fake->applied.size() == 1);
     CHECK(fake->applied[0].level == 0.2);  // initial level
+}
+
+TEST_CASE("setVolume and setMute multicast status and preserve high-bit uint32 socketId") {
+    constexpr std::uint32_t kHighSocket = 0xC0000042u;
+    Fixture f;
+    f.speaker->postMessage(core::msg::NotifySessionState, {{"state", 2}});
+
+    auto isCmd = [](const char* name) {
+        return [name](const Json& j) { return j.contains("packet") && j["packet"]["command"] == name; };
+    };
+
+    f.speaker->postMessage(core::msg::SpeakerSetVolume,
+                           {{"socketId", kHighSocket}, {"packet", {{"requestId", 11}, {"level", 0.55}}}});
+    Json status;
+    REQUIRE(f.clientcomm->waitFor(core::msg::SendPacket, &status, isCmd("notifyDeviceStatusChanged")));
+    CHECK_FALSE(status.contains("socketId"));
+    CHECK(status["packet"]["volume"]["level"] == 0.55);
+    CHECK(status["packet"]["volume"]["mute"] == false);
+
+    Json result;
+    REQUIRE(f.clientcomm->waitFor(core::msg::SendPacket, &result, isCmd("notifyRequestResult")));
+    REQUIRE(result["socketId"].is_number_unsigned());
+    CHECK(result["socketId"].get<std::uint64_t>() == kHighSocket);
+    CHECK(result["packet"]["requestId"] == 11);
+    CHECK(result["packet"]["resultCode"] == 0);
+
+    f.speaker->postMessage(core::msg::SpeakerSetMute,
+                           {{"socketId", kHighSocket}, {"packet", {{"requestId", 12}, {"mute", true}}}});
+    REQUIRE(f.clientcomm->waitFor(core::msg::SendPacket, &status, isCmd("notifyDeviceStatusChanged")));
+    CHECK_FALSE(status.contains("socketId"));
+    CHECK(status["packet"]["volume"]["level"] == 0.0);
+    CHECK(status["packet"]["volume"]["mute"] == true);
+
+    REQUIRE(f.clientcomm->waitFor(core::msg::SendPacket, &result, isCmd("notifyRequestResult")));
+    REQUIRE(result["socketId"].is_number_unsigned());
+    CHECK(result["socketId"].get<std::uint64_t>() == kHighSocket);
+    CHECK(result["packet"]["requestId"] == 12);
+    CHECK(result["packet"]["resultCode"] == 0);
+}
+
+TEST_CASE("RequestStatusNotification unicasts to high-bit socketId or multicasts when omitted") {
+    constexpr std::uint32_t kHighSocket = 0x90000077u;
+    Fixture f;
+
+    f.speaker->postMessage(core::msg::RequestStatusNotification, {{"socketId", kHighSocket}});
+    Json unicast;
+    REQUIRE(f.clientcomm->waitFor(core::msg::SendPacket, &unicast));
+    CHECK(unicast["packet"]["command"] == "notifyDeviceStatusChanged");
+    REQUIRE(unicast["socketId"].is_number_unsigned());
+    CHECK(unicast["socketId"].get<std::uint64_t>() == kHighSocket);
+
+    f.speaker->postMessage(core::msg::RequestStatusNotification, Json::object());
+    Json multicast;
+    REQUIRE(f.clientcomm->waitFor(core::msg::SendPacket, &multicast));
+    CHECK(multicast["packet"]["command"] == "notifyDeviceStatusChanged");
+    CHECK_FALSE(multicast.contains("socketId"));
 }

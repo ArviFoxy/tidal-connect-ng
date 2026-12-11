@@ -89,10 +89,14 @@ TEST_CASE("startSession → requestResources → grant → notifySessionStarted,
 }
 
 TEST_CASE("same credential joins, different credential takes over") {
+    constexpr std::uint32_t kTakeoverSock = 0x90000021u;
     Fixture f;
     f.start(11, "cred");
     f.session->postMessage(msg::SessionGrantResources, Json());
     REQUIRE(f.clientcomm->waitFor(msg::SendPacket, nullptr, Fixture::command("notifySessionStarted")));
+    Json statusReq;
+    REQUIRE(f.speaker->waitFor(msg::RequestStatusNotification, &statusReq));
+    CHECK(statusReq["socketId"].get<std::uint64_t>() == 11);
 
     f.start(22, "cred");
     Json joined;
@@ -100,15 +104,19 @@ TEST_CASE("same credential joins, different credential takes over") {
     CHECK(joined["socketId"] == 22);
     CHECK(joined["packet"]["joined"] == true);
     CHECK(f.queue->waitFor(msg::RequestStatusNotification));
+    REQUIRE(f.speaker->waitFor(msg::RequestStatusNotification, &statusReq));
+    CHECK(statusReq["socketId"].get<std::uint64_t>() == 22);
 
-    f.start(33, "other");
+    f.start(kTakeoverSock, "other");
     CHECK(f.queue->waitFor(msg::QueuePurge));
     Json ended;
     REQUIRE(f.clientcomm->waitFor(msg::SendPacket, &ended, Fixture::command("notifySessionEnded")));
     CHECK(ended["packet"]["suspended"] == false);
     Json takeover;
     REQUIRE(f.clientcomm->waitFor(msg::SendPacket, &takeover, Fixture::command("notifySessionStarted")));
-    CHECK(takeover["socketId"] == 33);
+    CHECK(takeover["socketId"].get<std::uint64_t>() == kTakeoverSock);
+    REQUIRE(f.speaker->waitFor(msg::RequestStatusNotification, &statusReq));
+    CHECK(statusReq["socketId"].get<std::uint64_t>() == kTakeoverSock);
 }
 
 TEST_CASE("endSession with stopCasting releases resources and goes IDLE") {

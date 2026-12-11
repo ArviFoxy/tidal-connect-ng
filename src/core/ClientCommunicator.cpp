@@ -208,14 +208,14 @@ void ClientCommunicator::procSendPacket(const Json& j) {
     if (socketIdField.is_null()) {
         auto excluded = filter_.getBlockingSocketList(command);
         if (const Json& except = jv::at(j, "exception_socket"); except.is_number())
-            excluded.push_back(static_cast<std::uint32_t>(jv::integer(except)));
+            excluded.push_back(jv::uint32(except));
         log::get()->debug("multicast: {}", data);
         for (const auto& s : sockets_)
             if (std::find(excluded.begin(), excluded.end(), s.id) == excluded.end())
                 sendTo(s, data);
         return;
     }
-    const auto socketId = static_cast<std::uint32_t>(socketIdField.is_number() ? socketIdField.get<double>() : 0);
+    const std::uint32_t socketId = jv::uint32(socketIdField);
     if (socketId == 0) {
         const auto excluded = filter_.getBlockingSocketList(command);
         for (const auto& s : sockets_) {
@@ -237,7 +237,7 @@ void ClientCommunicator::procSendPacket(const Json& j) {
 }
 
 void ClientCommunicator::procBlockPacket(const Json& j) {
-    const auto socketId = static_cast<std::uint32_t>(jv::number(j, "socketId"));
+    const std::uint32_t socketId = jv::uint32(j, "socketId");
     std::lock_guard lock(mutex_);
     if (jv::boolean(j, "enable"))
         filter_.addBlockingSocket(socketId);
@@ -246,7 +246,7 @@ void ClientCommunicator::procBlockPacket(const Json& j) {
 }
 
 void ClientCommunicator::procCloseSocket(const Json& j) {
-    const auto socketId = static_cast<std::uint32_t>(jv::number(j, "socketId"));
+    const std::uint32_t socketId = jv::uint32(j, "socketId");
     std::lock_guard lock(mutex_);
     filter_.removeBlockingSocket(socketId);
     auto it = std::find_if(sockets_.begin(), sockets_.end(), [&](const Socket& s) { return s.id == socketId; });

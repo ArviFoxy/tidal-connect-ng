@@ -119,6 +119,95 @@ TEST_CASE("end to end: a phone starts a session, sets volume, loads a queue and 
     app.stop();
 }
 
+TEST_CASE("end to end: volume updates broadcast to joined controllers and push on session takeover") {
+    tcng::test::TempPem pem{"tcng-app-vol"};
+    REQUIRE(pem.ok);
+
+    tcng::Config config;
+    config.tcCertificatePath = pem.path;
+    config.websocketPort = tcng::test::uniquePort(3);
+    config.controllerSocketPath = tcng::test::uniqueSocketPath("tcng-app-vol");
+    config.clientId = "test-client";
+    config.friendlyName = "TCNG vol test";
+    config.volume = "off";
+    tcng::TidalConnect app(config);
+    app.start();
+
+    auto recvCmd = [](tcng::test::WsClient& client, std::vector<Json>& backlog, const std::string& command) -> Json {
+        for (auto it = backlog.begin(); it != backlog.end(); ++it) {
+            if (it->value("command", "") == command) {
+                Json j = *it;
+                backlog.erase(it);
+                return j;
+            }
+        }
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        while (std::chrono::steady_clock::now() < deadline) {
+            const auto text = client.receive(1s);
+            if (text.empty())
+                continue;
+            auto j = Json::parse(text);
+            if (j.value("command", "") == command)
+                return j;
+            backlog.push_back(std::move(j));
+        }
+        return {};
+    };
+
+    tcng::test::WsClient phone1(config.websocketPort);
+    REQUIRE(phone1.waitConnected());
+    std::vector<Json> backlog1;
+
+    phone1.send(R"({"command":"startSession","appId":"tidal","appName":"TIDAL","sessionCredential":"cred-a"})");
+    const Json started1 = recvCmd(phone1, backlog1, "notifySessionStarted");
+    REQUIRE(started1.is_object());
+    CHECK(started1["joined"] == false);
+    CHECK(recvCmd(phone1, backlog1, "notifyDeviceStatusChanged")["volume"]["level"] == 0.2);
+
+    // Second controller joins the same session and receives initial volume.
+    tcng::test::WsClient phone2(config.websocketPort);
+    REQUIRE(phone2.waitConnected());
+    std::vector<Json> backlog2;
+
+    phone2.send(R"({"command":"startSession","appId":"tidal","appName":"TIDAL","sessionCredential":"cred-a"})");
+    const Json started2 = recvCmd(phone2, backlog2, "notifySessionStarted");
+    REQUIRE(started2.is_object());
+    CHECK(started2["joined"] == true);
+    CHECK(recvCmd(phone2, backlog2, "notifyDeviceStatusChanged")["volume"]["level"] == 0.2);
+
+    // Volume change from phone1 reaches both phone1 and phone2; request result goes to phone1.
+    phone1.send(R"({"command":"setVolume","requestId":10,"level":0.6})");
+    CHECK(recvCmd(phone1, backlog1, "notifyDeviceStatusChanged")["volume"]["level"] == 0.6);
+    const Json res1 = recvCmd(phone1, backlog1, "notifyRequestResult");
+    CHECK(res1["requestId"] == 10);
+    CHECK(res1["resultCode"] == 0);
+    CHECK(recvCmd(phone2, backlog2, "notifyDeviceStatusChanged")["volume"]["level"] == 0.6);
+
+    // Third controller takes over with a different credential (sessionSwitch) and receives current volume.
+    tcng::test::WsClient phone3(config.websocketPort);
+    REQUIRE(phone3.waitConnected());
+    std::vector<Json> backlog3;
+
+    phone3.send(R"({"command":"startSession","appId":"tidal","appName":"TIDAL","sessionCredential":"cred-b"})");
+    CHECK(recvCmd(phone1, backlog1, "notifySessionEnded")["suspended"] == false);
+    CHECK(recvCmd(phone2, backlog2, "notifySessionEnded")["suspended"] == false);
+    CHECK(phone1.waitClosed());
+    CHECK(phone2.waitClosed());
+
+    const Json started3 = recvCmd(phone3, backlog3, "notifySessionStarted");
+    REQUIRE(started3.is_object());
+    CHECK(started3["joined"] == false);
+    const Json status3 = recvCmd(phone3, backlog3, "notifyDeviceStatusChanged");
+    REQUIRE(status3.is_object());
+    CHECK(status3["volume"]["level"] == 0.6);
+
+    phone3.send(Json{{"command", "endSession"}, {"sessionId", started3["sessionId"]}, {"stopCasting", true}}.dump());
+    CHECK(recvCmd(phone3, backlog3, "notifySessionEnded")["suspended"] == false);
+    CHECK(phone3.waitClosed());
+
+    app.stop();
+}
+
 TEST_CASE("python-tidal: the fetch task factory follows the config") {
     using tcng::Config;
     using tcng::TidalConnect;

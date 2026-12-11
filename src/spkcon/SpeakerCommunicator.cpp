@@ -124,7 +124,7 @@ void SpeakerCommunicator::handleMessage(std::uint32_t id, const Json& j) {
         break;
     case msg::SendPacket: procSendPacket(j); break;
     case msg::NotifySessionState: procNotifySessionState(j); break;
-    case msg::RequestStatusNotification: appNotifyDeviceStatusChanged(0); break;
+    case msg::RequestStatusNotification: appNotifyDeviceStatusChanged(jv::uint32(j, "socketId")); break;
     default: break;  // ignored
     }
 }
@@ -208,14 +208,14 @@ void SpeakerCommunicator::handleCmdCommon(const std::string& cmd, const Json& j)
 
 void SpeakerCommunicator::procSetVolume(const Json& j) {
     const Json& packet = jv::at(j, "packet");
-    const int socketId = jv::integer(j, "socketId");
+    const std::uint32_t socketId = jv::uint32(j, "socketId");
     const int requestId = jv::integer(packet, "requestId");
     volume_.level = jv::number(packet, "level");
     if (volume_.mute && volume_.level > 0)
         volume_.mute = false;
     applyVolume();
     if (sessionState_ == kSessionCasting)
-        appNotifyDeviceStatusChanged(socketId);
+        appNotifyDeviceStatusChanged(0);
     if (server_ && server_->isConnected())
         controllerSetVolumeMute();
     appNotifyRequestResult(socketId, requestId, kResultSuccess);
@@ -223,12 +223,12 @@ void SpeakerCommunicator::procSetVolume(const Json& j) {
 
 void SpeakerCommunicator::procSetMute(const Json& j) {
     const Json& packet = jv::at(j, "packet");
-    const int socketId = jv::integer(j, "socketId");
+    const std::uint32_t socketId = jv::uint32(j, "socketId");
     const int requestId = jv::integer(packet, "requestId");
     volume_.mute = jv::boolean(packet, "mute");
     applyVolume();
     if (sessionState_ == kSessionCasting)
-        appNotifyDeviceStatusChanged(socketId);
+        appNotifyDeviceStatusChanged(0);
     if (server_ && server_->isConnected())
         controllerSetVolumeMute();
     appNotifyRequestResult(socketId, requestId, kResultSuccess);
@@ -298,7 +298,7 @@ void SpeakerCommunicator::controllerNotifyServiceStateChanged(int state) {
     sendToController({{"command", "notifyServiceStateChanged"}, {"serviceState", state}});
 }
 
-void SpeakerCommunicator::appNotifyDeviceStatusChanged(int socketId) {
+void SpeakerCommunicator::appNotifyDeviceStatusChanged(std::uint32_t socketId) {
     Json body{{"packet",
                {{"command", "notifyDeviceStatusChanged"},
                 {"volume", {{"level", volume_.mute ? 0.0 : volume_.level}, {"mute", volume_.mute}}}}}};
@@ -307,7 +307,7 @@ void SpeakerCommunicator::appNotifyDeviceStatusChanged(int socketId) {
     sendMessage(svc::clientcomm, msg::SendPacket, body);
 }
 
-void SpeakerCommunicator::appNotifyRequestResult(int socketId, int requestId, int resultCode) {
+void SpeakerCommunicator::appNotifyRequestResult(std::uint32_t socketId, int requestId, int resultCode) {
     sendMessage(svc::clientcomm, msg::SendPacket,
                 {{"socketId", socketId},
                  {"packet", {{"command", "notifyRequestResult"}, {"requestId", requestId}, {"resultCode", resultCode}}}});
